@@ -12,11 +12,13 @@ export interface ScopedModelOption {
 }
 
 const THINKING_LEVELS = new Set<ThinkingLevel>([
+	"off",
 	"minimal",
 	"low",
 	"medium",
 	"high",
 	"xhigh",
+	"max",
 ]);
 
 export async function resolveScopedModels(

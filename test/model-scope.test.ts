@@ -30,6 +30,27 @@ describe("model-scope helpers", () => {
     ]);
   });
 
+  it("preserves colon-qualified IDs and accepts explicit off on glob patterns", async () => {
+    const model = { provider: "local", id: "qwen:latest", name: "Qwen" };
+    const settings = { getEnabledModels: () => ["local/qwen:latest", "openai/*:off"] } as any;
+    const registry = { getAvailable: () => [model, models[2]] } as any;
+
+    await expect(resolveScopedModels(settings, registry)).resolves.toEqual([
+      { model, thinkingLevel: undefined },
+      { model: models[2], thinkingLevel: "off" },
+    ]);
+  });
+
+  it("skips ambiguous bare IDs while allowing the qualified model", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const settings = { getEnabledModels: () => ["gpt-4o", "openai/gpt-4o"] } as any;
+    const registry = { getAvailable: () => [models[2], { ...models[2], provider: "azure" }] } as any;
+
+    await expect(resolveScopedModels(settings, registry)).resolves.toEqual([{ model: models[2] }]);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
   it("warns when no models match a configured pattern", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const settingsManager = {

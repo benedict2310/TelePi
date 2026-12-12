@@ -6,9 +6,15 @@ TelePi is a Telegram bridge for the [Pi coding agent](https://github.com/badlogi
 
 **Who this is for:** developers already using Pi who want a safe mobile control surface for coding-agent work: reply from the train, send a screenshot, dictate a prompt, watch progress, then resume in the CLI without losing context.
 
-Early open-source release: **80+ stars, 13 forks, and hundreds of npm downloads**. Current npm release: `@futurelab-studio/telepi` **v0.4.2**, with macOS `launchd`, Linux `systemd --user`, image prompts, prompt inbox, local/cloud voice transcription, and Pi command bridging. Read the [Futurelab TelePi deep dive](https://futurelab.studio/blog/telepi-telegram-remote-control-for-pi/) for the longer story.
+Early open-source release: **80+ stars, 13 forks, and hundreds of npm downloads**. [`@futurelab-studio/telepi`](https://www.npmjs.com/package/@futurelab-studio/telepi) supports macOS `launchd`, Linux `systemd --user`, image prompts, prompt inbox, local/cloud voice transcription, and Pi command bridging. Read the [Futurelab TelePi deep dive](https://futurelab.studio/blog/telepi-telegram-remote-control-for-pi/) for the longer story.
 
 > **Demo placeholder:** GIF coming soon. The core loop is: Pi CLI `/handoff` → Telegram text/voice/image prompt → `/handback` → resume the same Pi session in your terminal.
+
+## Model support in 0.5.0
+
+TelePi uses Pi SDK 1.10.0. For GPT-6.3 Astra, set `PI_MODEL=openai/gpt-6.3-astra` or `PI_MODEL=openai-codex/gpt-6.3-astra` for the provider you use. Access depends on your account. The thinking picker shows the levels Pi supports for the selected model. You can also set a level in Pi’s `enabledModels` list, for example `"openai/gpt-6.3-astra:max"`.
+
+If you use Azure, Pi renamed the provider from `azure-openai-responses` to `azure`. Update provider references in `PI_MODEL` and Pi’s `auth.json`, `models.json`, and `settings.json` where applicable. The `AZURE_OPENAI_*` environment variables are unchanged.
 
 ## Try it in 5 minutes
 

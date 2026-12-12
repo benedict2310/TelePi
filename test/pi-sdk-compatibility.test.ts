@@ -2,17 +2,53 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import {
+  DefaultResourceLoader,
+  ModelRegistry,
+  ModelRuntime,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 
+import { resolveScopedModels } from "../src/model-scope.js";
 import packageJson from "../package.json" with { type: "json" };
 
 describe("Pi SDK compatibility", () => {
   it("tracks the current Earendil Pi SDK release", () => {
     expect(packageJson.engines.node).toBe(">=22.19.0");
-    expect(packageJson.dependencies["@earendil-works/pi-agent-core"]).toBe("^0.86.1");
-    expect(packageJson.dependencies["@earendil-works/pi-ai"]).toBe("^0.86.1");
-    expect(packageJson.dependencies["@earendil-works/pi-coding-agent"]).toBe("^0.86.1");
-    expect(packageJson.dependencies.undici).toBe("8.10.2");
+    expect(packageJson.dependencies["@earendil-works/pi-agent-core"]).toBe("^1.10.0");
+    expect(packageJson.dependencies["@earendil-works/pi-ai"]).toBe("^1.10.0");
+    expect(packageJson.dependencies["@earendil-works/pi-coding-agent"]).toBe("^1.10.0");
+    expect(packageJson.dependencies.undici).toBe("8.14.1");
+  });
+
+  it("resolves Astra from Pi’s bundled catalog with its supported thinking levels", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "telepi-models-"));
+    try {
+      const runtime = await ModelRuntime.create({
+        authPath: path.join(root, "auth.json"),
+        modelsPath: null,
+        modelsStorePath: path.join(root, "models-cache.json"),
+        allowModelNetwork: false,
+      });
+      await runtime.setRuntimeApiKey("openai", "offline-test");
+      const registry = new ModelRegistry(runtime);
+      const settings = SettingsManager.inMemory({
+        enabledModels: ["openai/gpt-6.3-astra:max"],
+      });
+
+      const scoped = await resolveScopedModels(settings, registry);
+      expect(scoped).toMatchObject([{
+        model: { provider: "openai", id: "gpt-6.3-astra" },
+        thinkingLevel: "max",
+      }]);
+      const levels = getSupportedThinkingLevels(scoped[0].model);
+      expect(levels).toContain("max");
+      expect(levels).not.toContain("off");
+      expect(registry.find("openai-codex", "gpt-6.3-astra")).toBeDefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("documents and releases on the supported Node version", () => {

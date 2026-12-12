@@ -36,6 +36,8 @@ const releaseFiles = [
   "dist",
   "extensions/telepi-handoff.ts",
   "launchd/com.telepi.plist",
+  "systemd/telepi.service",
+  "LICENSE",
 ];
 
 const { devDependencies: _devDependencies, ...releasePackageJsonBase } = packageJson;

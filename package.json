@@ -1,6 +1,6 @@
 {
   "name": "@futurelab-studio/telepi",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Telegram bridge for the Pi coding agent",
   "license": "MIT",
   "repository": {
@@ -51,23 +51,28 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^0.86.1",
-    "@earendil-works/pi-ai": "^0.86.1",
-    "@earendil-works/pi-coding-agent": "^0.86.1",
+    "@earendil-works/pi-agent-core": "^1.10.0",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
     "@grammyjs/auto-retry": "^2.0.2",
-    "grammy": "^1.35.0",
-    "minimatch": "^10.2.4",
-    "undici": "8.10.2"
+    "grammy": "^1.48.0",
+    "minimatch": "^11.0.12",
+    "undici": "8.14.1"
+  },
+  "overrides": {
+    "@earendil-works/pi-coding-agent": {
+      "minimatch@11.0.9": "$minimatch"
+    }
   },
   "optionalDependencies": {
     "parakeet-coreml": "^2.2.0",
-    "sherpa-onnx-node": "1.12.32"
+    "sherpa-onnx-node": "2.0.4"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "@vitest/coverage-v8": "^3.2.4",
-    "tsx": "^4.19.0",
-    "typescript": "^5.7.0",
-    "vitest": "^3.2.4"
+    "@types/node": "^22.20.8",
+    "@vitest/coverage-v8": "^5.1.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }

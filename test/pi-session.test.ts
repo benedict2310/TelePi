@@ -404,7 +404,7 @@ const mockState = vi.hoisted(() => {
 		})),
 	};
 
-	const ModelRegistry = vi.fn().mockImplementation(() => {
+	const ModelRegistry = vi.fn().mockImplementation(function () {
 		const instance = {
 			refresh: vi.fn().mockResolvedValue(undefined),
 			getAvailable: vi.fn().mockReturnValue(models),
@@ -921,6 +921,30 @@ describe("PiSessionService", () => {
 				model: { provider: "openai", id: "gpt-4o", name: "GPT-4o" },
 			}),
 		);
+	});
+
+	it.each([
+		["/gpt-6.3-astra", "Invalid PI_MODEL"],
+		["openai/", "Invalid PI_MODEL"],
+		["openai/unknown", "Could not resolve PI_MODEL"],
+		["unknown", "Could not resolve PI_MODEL"],
+	])("rejects an invalid or unknown PI_MODEL %s", async (piModel, message) => {
+		await expect(PiSessionService.create(createConfig({ piModel }))).rejects.toThrow(message);
+	});
+
+	it("requires a provider when a model is available on both OpenAI and Codex", async () => {
+		const piModel = "gpt-6.3-astra";
+		const count = mockState.models.length;
+		for (const provider of ["openai", "openai-codex"]) {
+			mockState.models.push({ provider, id: piModel, name: "GPT-6.3 Astra" });
+		}
+		try {
+			await expect(PiSessionService.create(createConfig({ piModel }))).rejects.toThrow(
+				"PI_MODEL is ambiguous. Use provider/modelId instead. Matches: openai, openai-codex",
+			);
+		} finally {
+			mockState.models.length = count;
+		}
 	});
 
 	it("supports model lookup by bare id during creation", async () => {
