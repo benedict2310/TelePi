@@ -335,6 +335,7 @@ describe("voice transcription", () => {
       text: "cloud transcript",
       backend: "openai",
     });
+    expect(fetchMock.mock.calls[0][1].body.get("model")).toBe("gpt-transcribe");
     expect(fetchMock).toHaveBeenCalledWith(
       "https://api.openai.com/v1/audio/transcriptions",
       expect.objectContaining({
@@ -343,6 +344,20 @@ describe("voice transcription", () => {
         body: expect.any(FormData),
       }),
     );
+  });
+
+  it.each([
+    ["https://custom.example/v1/audio/transcriptions", undefined, "whisper-1"],
+    ["https://api.openai.com/v1/audio/transcriptions", "configured-model", "configured-model"],
+  ])("preserves the transcription model for %s", async (url, override, expected) => {
+    _setImportHook(async (specifier) => { throw moduleNotFound(specifier); });
+    process.env.OPENAI_API_KEY = "sk-test";
+    process.env.TELEPI_TRANSCRIPTION_URL = url;
+    if (override) process.env.TELEPI_TRANSCRIPTION_MODEL = override;
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ text: "test" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    await transcribeAudio(audioPath);
+    expect(fetchMock.mock.calls[0][1].body.get("model")).toBe(expected);
   });
 
   it("supports a configured OpenAI-compatible endpoint without changing OpenAI defaults", async () => {

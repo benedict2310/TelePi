@@ -66,7 +66,8 @@ const TRANSCRIPTION_API_KEY_ENV = "TELEPI_TRANSCRIPTION_API_KEY";
 const TRANSCRIPTION_AUTH_HEADER_ENV = "TELEPI_TRANSCRIPTION_AUTH_HEADER";
 const TRANSCRIPTION_PROMPT_ENV = "TELEPI_TRANSCRIPTION_PROMPT";
 const DEFAULT_TRANSCRIPTION_URL = "https://api.openai.com/v1/audio/transcriptions";
-const DEFAULT_TRANSCRIPTION_MODEL = "whisper-1";
+const OPENAI_TRANSCRIPTION_MODEL = "gpt-transcribe";
+const COMPATIBLE_TRANSCRIPTION_MODEL = "whisper-1";
 const FFMPEG_INSTALL_MESSAGE = `ffmpeg not found. Install it with: ${getPlatformInstallHint("ffmpeg")}`;
 const NO_BACKEND_ERROR = `Voice messages require a transcription backend.
 
@@ -328,7 +329,10 @@ async function transcribeWithOpenAI(filePath: string): Promise<TranscriptionResu
     throw new Error(NO_BACKEND_ERROR);
   }
   const endpoint = resolveTranscriptionEndpoint();
-  const model = process.env[TRANSCRIPTION_MODEL_ENV]?.trim() || DEFAULT_TRANSCRIPTION_MODEL;
+  const model = process.env[TRANSCRIPTION_MODEL_ENV]?.trim() ||
+    (new URL(endpoint.url).origin === "https://api.openai.com"
+      ? OPENAI_TRANSCRIPTION_MODEL
+      : COMPATIBLE_TRANSCRIPTION_MODEL);
   const authHeader = process.env[TRANSCRIPTION_AUTH_HEADER_ENV]?.trim();
 
   const startedAt = Date.now();

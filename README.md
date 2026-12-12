@@ -60,7 +60,7 @@ TelePi gives Telegram access to a coding agent, so it is designed to stay privat
 - **Bi-directional hand-off**: Move sessions CLI → Telegram (`/handoff`) and back (`/handback`)
 - **Per-chat/topic sessions**: Every Telegram chat or forum topic gets its own Pi session, picker state, and retry history
 - **Voice and image messages**: Send voice/audio for transcription, or photos/image documents as Pi image inputs
-- **Local or cloud transcription**: [Parakeet CoreML](https://github.com/sebastian-software/parakeet-coreml) on Apple Silicon, [Sherpa-ONNX Parakeet](https://k2-fsa.github.io/sherpa/onnx/) for Intel Macs (and as a CPU fallback), or OpenAI Whisper in the cloud
+- **Local or cloud transcription**: [Parakeet CoreML](https://github.com/sebastian-software/parakeet-coreml) on Apple Silicon, [Sherpa-ONNX Parakeet](https://k2-fsa.github.io/sherpa/onnx/) for Intel Macs (and as a CPU fallback), or OpenAI speech-to-text in the cloud
 - **Session tree navigation**: Browse, branch, and label your Pi session history with `/tree`, `/branch`, `/label`
 - **Cross-workspace sessions**: Browse and switch between sessions from any project
 - **Model switching**: Change AI models on the fly via `/model`
@@ -248,13 +248,13 @@ TelePi supports three transcription backends and picks the best available one au
 |---------|---------------|------|---------|
 | **Parakeet CoreML** (local) | `npm install parakeet-coreml` + `brew install ffmpeg` | Free | On-device |
 | **Sherpa-ONNX Parakeet** (local, Intel Mac path) | `npm install sherpa-onnx-node` + download model + set `SHERPA_ONNX_MODEL_DIR` | Free | On-device |
-| **Cloud transcription** | `OPENAI_API_KEY=sk-...` for OpenAI Whisper, or `TELEPI_TRANSCRIPTION_URL`, `TELEPI_TRANSCRIPTION_MODEL`, and `TELEPI_TRANSCRIPTION_API_KEY` for a compatible provider | Provider-dependent | Cloud |
+| **Cloud transcription** | `OPENAI_API_KEY=sk-...` for OpenAI speech-to-text, or `TELEPI_TRANSCRIPTION_URL`, `TELEPI_TRANSCRIPTION_MODEL`, and `TELEPI_TRANSCRIPTION_API_KEY` for a compatible provider | Provider-dependent | Cloud |
 
 TelePi tries backends in this order:
 
 1. **Parakeet CoreML** — best local path on Apple Silicon
 2. **Sherpa-ONNX Parakeet** — the local/offline path for Intel Macs, where `parakeet-coreml` does not run (and a CPU fallback on Apple Silicon)
-3. **OpenAI Whisper or a configured compatible provider** — cloud fallback
+3. **OpenAI speech-to-text or a configured compatible provider** — cloud fallback
 
 The `/start` command shows which backends are currently active.
 
@@ -307,7 +307,7 @@ For the exact family of Sherpa Parakeet models TelePi currently supports, plus p
 
 - https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-transducer/nemo-transducer-models.html
 
-### Using OpenAI Whisper (cloud transcription)
+### Using OpenAI speech-to-text (cloud transcription)
 
 Add your key to your TelePi config file (`~/.config/telepi/config.env` in installed mode, or `.env` in a source checkout):
 
@@ -315,7 +315,7 @@ Add your key to your TelePi config file (`~/.config/telepi/config.env` in instal
 OPENAI_API_KEY=sk-...
 ```
 
-No additional packages are required. Supports the same audio formats Telegram delivers (Ogg Opus, MP3, M4A, WAV, etc.).
+TelePi sends Telegram audio directly to OpenAI with `gpt-transcribe`. If you explicitly set `TELEPI_TRANSCRIPTION_MODEL=whisper-1` for OpenAI, remove the override before [February 26, 2027](https://developers.openai.com/api/docs/deprecations/). Custom endpoints retain their previous default.
 
 ### Using an OpenAI-compatible transcription provider
 
@@ -325,7 +325,7 @@ Set a custom full transcription endpoint when your provider accepts the OpenAI-c
 |----------|---------|---------|
 | `TELEPI_TRANSCRIPTION_API_KEY` | `OPENAI_API_KEY` | Credential sent to the provider |
 | `TELEPI_TRANSCRIPTION_URL` | OpenAI's `/v1/audio/transcriptions` endpoint | Full HTTP(S) endpoint |
-| `TELEPI_TRANSCRIPTION_MODEL` | `whisper-1` | Value for the multipart `model` field |
+| `TELEPI_TRANSCRIPTION_MODEL` | `gpt-transcribe` for OpenAI, `whisper-1` for custom providers | Value for the multipart `model` field |
 | `TELEPI_TRANSCRIPTION_AUTH_HEADER` | unset | Custom credential-header name; unset uses `Authorization: Bearer` |
 | `TELEPI_TRANSCRIPTION_PROMPT` | unset | Optional recognition context for project-specific names and terms |
 
