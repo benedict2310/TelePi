@@ -37,7 +37,7 @@ describe("Pi SDK compatibility", () => {
         enabledModels: ["openai/gpt-6.3-astra:max"],
       });
 
-      const scoped = await resolveScopedModels(settings, registry);
+      const { scopedModels: scoped } = await resolveScopedModels(settings, runtime);
       expect(scoped).toMatchObject([{
         model: { provider: "openai", id: "gpt-6.3-astra" },
         thinkingLevel: "max",

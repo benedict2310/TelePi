@@ -47,7 +47,7 @@ export function createSessionCommandHandlers(deps: {
 		chatId: number | string,
 		signature?: string,
 	) => void;
-	removeSession: (target: PiSessionContext) => void;
+	removeSession: (target: PiSessionContext) => Promise<void>;
 	pendingSessionPicks: Map<string, Array<{ path: string; cwd: string }>>;
 	pendingSessionButtons: Map<string, KeyboardItem[]>;
 	pendingWorkspacePicks: Map<string, string[]>;
@@ -324,7 +324,7 @@ export function createSessionCommandHandlers(deps: {
 			const { sessionFile, workspace } = await piSession.handback();
 			clearContextPickers(contextKey);
 			clearContextPromptMemory(target);
-			removeSession(target);
+			await removeSession(target);
 			setChatCommandSignature(target.chatId, undefined);
 			try {
 				await syncChatScopedCommands(target, []);

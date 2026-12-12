@@ -23,11 +23,11 @@ describe("model-scope helpers", () => {
       getAvailable: vi.fn().mockResolvedValue(models),
     } as any;
 
-    await expect(resolveScopedModels(settingsManager, modelRegistry)).resolves.toEqual([
+    await expect(resolveScopedModels(settingsManager, modelRegistry)).resolves.toMatchObject({ scopedModels: [
       { model: models[0], thinkingLevel: undefined },
       { model: models[1], thinkingLevel: undefined },
       { model: models[2], thinkingLevel: "high" },
-    ]);
+    ] });
   });
 
   it("preserves colon-qualified IDs and accepts explicit off on glob patterns", async () => {
@@ -35,33 +35,28 @@ describe("model-scope helpers", () => {
     const settings = { getEnabledModels: () => ["local/qwen:latest", "openai/*:off"] } as any;
     const registry = { getAvailable: () => [model, models[2]] } as any;
 
-    await expect(resolveScopedModels(settings, registry)).resolves.toEqual([
+    await expect(resolveScopedModels(settings, registry)).resolves.toMatchObject({ scopedModels: [
       { model, thinkingLevel: undefined },
       { model: models[2], thinkingLevel: "off" },
-    ]);
+    ] });
   });
 
-  it("skips ambiguous bare IDs while allowing the qualified model", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("reports ambiguous bare IDs and includes both providers like Pi", async () => {
     const settings = { getEnabledModels: () => ["gpt-4o", "openai/gpt-4o"] } as any;
-    const registry = { getAvailable: () => [models[2], { ...models[2], provider: "azure" }] } as any;
-
-    await expect(resolveScopedModels(settings, registry)).resolves.toEqual([{ model: models[2] }]);
-    expect(warn).toHaveBeenCalledOnce();
-    warn.mockRestore();
+    const azure = { ...models[2], provider: "azure" };
+    const runtime = { getAvailable: () => [models[2], azure] } as any;
+    const { scopedModels, diagnostics } = await resolveScopedModels(settings, runtime);
+    expect(scopedModels).toMatchObject([{ model: models[2] }, { model: azure }]);
+    expect(diagnostics).toMatchObject([{ code: "ambiguous" }]);
   });
 
-  it("warns when no models match a configured pattern", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const settingsManager = {
-      getEnabledModels: vi.fn().mockReturnValue(["missing-model", "missing-*:high"]),
-    } as any;
-    const modelRegistry = {
-      getAvailable: vi.fn().mockResolvedValue(models),
-    } as any;
-
-    await expect(resolveScopedModels(settingsManager, modelRegistry)).resolves.toEqual([]);
-    expect(warnSpy).toHaveBeenCalledTimes(2);
+  it("reports unmatched scope patterns", async () => {
+    const settings = { getEnabledModels: () => ["missing-model", "missing-*:high"] } as any;
+    const runtime = { getAvailable: () => models } as any;
+    await expect(resolveScopedModels(settings, runtime)).resolves.toMatchObject({
+      scopedModels: [],
+      diagnostics: [{ code: "no-match" }, { code: "no-match" }],
+    });
   });
 
   it("prefers configured and default scoped models when choosing the initial model", () => {
@@ -110,9 +105,9 @@ describe("model-scope helpers", () => {
       getAvailable: vi.fn().mockResolvedValue(models),
     } as any;
 
-    await expect(resolveScopedModels(settingsManager, modelRegistry)).resolves.toEqual([
+    await expect(resolveScopedModels(settingsManager, modelRegistry)).resolves.toMatchObject({ scopedModels: [
       { model: models[1], thinkingLevel: undefined },
       { model: models[3], thinkingLevel: undefined },
-    ]);
+    ] });
   });
 });

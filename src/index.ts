@@ -27,32 +27,22 @@ export async function startBot(): Promise<void> {
       console.log(`Bootstrap session: ${config.piSessionPath}`);
     }
   } catch (error) {
-    sessionRegistry?.dispose();
+    await sessionRegistry?.dispose();
     throw error;
   }
 
-  const disposeSessions = () => {
-    sessionRegistry?.dispose();
-    sessionRegistry = undefined;
-  };
-
+  let stopPolling: Promise<void> | undefined;
   const shutdown = (signal: NodeJS.Signals) => {
-    if (shuttingDown) {
-      return;
-    }
+    if (shuttingDown) return;
     shuttingDown = true;
-
     console.log(`Received ${signal}, shutting down TelePi...`);
-    bot?.stop();
-
-    setTimeout(() => {
-      disposeSessions();
-      console.log("TelePi stopped.");
-    }, 500);
+    stopPolling = bot?.stop().catch((error) => {
+      console.error("Failed to stop Telegram polling:", error);
+    });
   };
 
-  process.once("SIGINT", () => shutdown("SIGINT"));
-  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 
   async function startPolling(): Promise<void> {
     try {
@@ -75,10 +65,10 @@ export async function startBot(): Promise<void> {
         console.warn(`Polling error (attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS}): ${message}`);
         console.warn(`Restarting polling in ${RESTART_DELAY_MS / 1000}s...`);
         await new Promise((resolve) => setTimeout(resolve, RESTART_DELAY_MS));
-        return startPolling();
+        if (!shuttingDown) return startPolling();
+        return;
       }
 
-      disposeSessions();
       throw error;
     }
   }
@@ -86,8 +76,13 @@ export async function startBot(): Promise<void> {
   try {
     await startPolling();
   } finally {
-    if (!shuttingDown) {
-      disposeSessions();
+    try {
+      // Pi runtime disposal waits for pending OAuth credential writes.
+      await Promise.all([stopPolling, sessionRegistry.dispose()]);
+      if (shuttingDown) console.log("TelePi stopped.");
+    } finally {
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
     }
   }
 }

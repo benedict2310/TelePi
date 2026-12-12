@@ -1,12 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import {
-	getSupportedThinkingLevels,
-	type Api,
-	type ImageContent,
-	type Model,
-} from "@earendil-works/pi-ai";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
 	type AgentSessionRuntime,
@@ -19,6 +14,7 @@ import {
 	getAgentDir,
 	ModelRegistry,
 	ModelRuntime,
+	resolveCliModel,
 	type ResourceDiagnostic,
 	type ResourceLoader,
 	type SessionEntry,
@@ -29,7 +25,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import type { TelePiConfig } from "./config.js";
-import { createReloadingCredentialStore } from "./reloading-credential-store.js";
 import {
 	resolveInitialScopedModelSelection,
 	resolveScopedModels,
@@ -543,9 +538,7 @@ async function createPiSessionHandle(
 	}) => {
 		const settingsManager = SettingsManager.create(cwd);
 		const modelRuntime = await ModelRuntime.create({
-			credentials: await createReloadingCredentialStore(
-				path.join(agentDir, "auth.json"),
-			),
+			authPath: path.join(agentDir, "auth.json"),
 			modelsPath: path.join(agentDir, "models.json"),
 		});
 		const services = await createAgentSessionServices({
@@ -558,19 +551,16 @@ async function createPiSessionHandle(
 			},
 		});
 		const modelRegistry = new ModelRegistry(services.modelRuntime);
-		const configuredModel = resolveModelOverride(
-			modelRegistry,
-			config.piModel,
-		);
-		const scopedModels = await resolveScopedModels(
+		const configured = resolveModelOverride(services.modelRuntime, config.piModel);
+		const { scopedModels, diagnostics: scopeDiagnostics } = await resolveScopedModels(
 			services.settingsManager,
-			modelRegistry,
+			services.modelRuntime,
 		);
 		const hasExistingSession =
 			sessionStartEvent?.reason !== "new" &&
 			Boolean(runtimeSessionManager.getSessionFile?.());
 		const { model, thinkingLevel } = resolveInitialScopedModelSelection({
-			configuredModel,
+			configuredModel: configured?.model,
 			scopedModels,
 			settingsManager: services.settingsManager,
 			modelRegistry,
@@ -583,7 +573,7 @@ async function createPiSessionHandle(
 			sessionManager: runtimeSessionManager,
 			sessionStartEvent,
 			model,
-			thinkingLevel,
+			thinkingLevel: configured?.thinkingLevel ?? thinkingLevel,
 			scopedModels,
 		});
 		ensureBuiltInToolActivation(result.session, desiredBuiltInToolNames);
@@ -596,6 +586,7 @@ async function createPiSessionHandle(
 			services,
 			diagnostics: dedupeDiagnostics([
 				...services.diagnostics,
+				...scopeDiagnostics,
 				...collectSettingsDiagnostics(settingsManager),
 				...collectSessionResourceDiagnostics(
 					services.resourceLoader,
@@ -910,11 +901,30 @@ export class PiSessionService {
 		}));
 	}
 
+	async refreshModels(): Promise<string[]> {
+		const { services, session } = this.getHandle().runtime;
+		const allowNetwork = process.env.PI_OFFLINE === undefined;
+		const { errors, aborted } = await services.modelRuntime.refresh({
+			allowNetwork,
+			force: true,
+			signal: AbortSignal.timeout(15_000),
+		});
+		const warnings: string[] = [];
+		if (!allowNetwork) warnings.push("Offline mode. Reloaded local models only.");
+		if (services.modelRuntime.getError()) warnings.push("Check your Pi models.json configuration.");
+		if (aborted) warnings.push("Model refresh timed out.");
+		if (errors.size) warnings.push(`Could not refresh ${[...errors.keys()].join(", ")}.`);
+		const { scopedModels, diagnostics } = await resolveScopedModels(
+			services.settingsManager,
+			services.modelRuntime,
+		);
+		session.setScopedModels(scopedModels);
+		return [...warnings, ...diagnostics.map((item) => item.message)];
+	}
+
 	getThinkingLevels(): ThinkingLevel[] {
-		const model = this.getSession().model;
-		return model
-			? (getSupportedThinkingLevels(model) as ThinkingLevel[])
-			: [];
+		const session = this.getSession();
+		return session.model ? session.getAvailableThinkingLevels() : [];
 	}
 
 	getThinkingLevel(): ThinkingLevel {
@@ -1291,7 +1301,7 @@ export class PiSessionService {
 		return info;
 	}
 
-	dispose(): void {
+	async dispose(): Promise<void> {
 		this.sessionUnsubscribe?.();
 		this.sessionUnsubscribe = undefined;
 
@@ -1301,7 +1311,7 @@ export class PiSessionService {
 			return;
 		}
 
-		void handle.dispose().catch((error) => {
+		await handle.dispose().catch((error) => {
 			console.error("Failed to dispose Pi session:", error);
 		});
 	}
@@ -1429,6 +1439,8 @@ export class PiSessionRegistry {
 	private readonly inflight = new Map<string, Promise<PiSessionService>>();
 	private readonly generations = new Map<string, number>();
 	private bootstrapSessionPath?: string;
+	private readonly retiring = new Set<Promise<void>>();
+	private closing?: Promise<void>;
 
 	private constructor(private readonly config: TelePiConfig) {
 		this.bootstrapSessionPath = config.piSessionPath;
@@ -1460,6 +1472,7 @@ export class PiSessionRegistry {
 	}
 
 	async getOrCreate(context: PiSessionContext): Promise<PiSessionService> {
+		if (this.closing) throw new Error("Session registry is shutting down");
 		const key = getPiSessionContextKey(context);
 		const existing = this.services.get(key);
 		if (existing) {
@@ -1473,11 +1486,9 @@ export class PiSessionRegistry {
 
 		const generation = this.bumpGeneration(key);
 		const createPromise = PiSessionService.create(this.createServiceConfig())
-			.then((service) => {
-				this.inflight.delete(key);
-
+			.then(async (service) => {
 				if (this.generations.get(key) !== generation) {
-					service.dispose();
+					await service.dispose();
 					const replacement = this.services.get(key);
 					if (replacement) {
 						return replacement;
@@ -1488,37 +1499,41 @@ export class PiSessionRegistry {
 				this.services.set(key, service);
 				return service;
 			})
-			.catch((error) => {
-				this.inflight.delete(key);
-				throw error;
+			.finally(() => {
+				if (this.generations.get(key) === generation) this.inflight.delete(key);
 			});
 
 		this.inflight.set(key, createPromise);
 		return createPromise;
 	}
 
-	remove(context: PiSessionContext): void {
+	remove(context: PiSessionContext): Promise<void> {
 		const key = getPiSessionContextKey(context);
 		this.bumpGeneration(key);
 		const service = this.services.get(key);
-		service?.dispose();
+		const pending = this.inflight.get(key);
 		this.services.delete(key);
 		this.inflight.delete(key);
+		const done = Promise.allSettled([service?.dispose(), pending]).then(() => {
+			this.retiring.delete(done);
+		});
+		this.retiring.add(done);
+		return done;
 	}
 
-	dispose(): void {
-		const allKeys = new Set<string>([
-			...this.services.keys(),
-			...this.inflight.keys(),
-		]);
-		for (const key of allKeys) {
-			this.bumpGeneration(key);
-		}
-		for (const service of this.services.values()) {
-			service.dispose();
-		}
+	dispose(): Promise<void> {
+		if (this.closing) return this.closing;
+		for (const key of this.inflight.keys()) this.bumpGeneration(key);
+		const pending = [...this.inflight.values()];
+		const active = [...this.services.values()];
 		this.services.clear();
 		this.inflight.clear();
+		this.closing = Promise.allSettled([
+			...pending,
+			...this.retiring,
+			...active.map((service) => service.dispose()),
+		]).then(() => undefined);
+		return this.closing;
 	}
 
 	private createServiceConfig(): TelePiConfig {
@@ -1689,49 +1704,19 @@ function createSessionManager(
 	return SessionManager.create(workspace);
 }
 
-function resolveModelOverride(
-	modelRegistry: ModelRegistry,
-	modelRef: string | undefined,
-): Model<Api> | undefined {
-	if (!modelRef) {
-		return undefined;
+function resolveModelOverride(modelRuntime: ModelRuntime, modelRef?: string) {
+	const cliModel = modelRef?.trim();
+	if (!cliModel) return undefined;
+	if (cliModel.startsWith("/") || cliModel.endsWith("/")) {
+		throw new Error(`Invalid PI_MODEL value: ${cliModel}`);
 	}
 
-	const normalized = modelRef.trim();
-	const slashIndex = normalized.indexOf("/");
-
-	if (slashIndex >= 0) {
-		const provider = normalized.slice(0, slashIndex).trim();
-		const rawModelId = normalized.slice(slashIndex + 1).trim();
-		const modelId = rawModelId.split(":")[0]?.trim();
-
-		if (!provider || !modelId) {
-			throw new Error(`Invalid PI_MODEL value: ${modelRef}`);
-		}
-
-		const model = modelRegistry.find(provider, modelId);
-		if (!model) {
-			throw new Error(`Could not resolve PI_MODEL: ${modelRef}`);
-		}
-
-		return model;
+	const result = resolveCliModel({ modelRuntime, cliModel });
+	// The CLI accepts unregistered custom IDs. Keep failing fast on config typos.
+	if (!result.model || !modelRuntime.getModel(result.model.provider, result.model.id)) {
+		throw new Error(`Could not resolve PI_MODEL: ${result.error ?? result.warning ?? cliModel}`);
 	}
-
-	const matches = modelRegistry
-		.getAll()
-		.filter((model) => model.id === normalized);
-	if (matches.length === 0) {
-		throw new Error(`Could not resolve PI_MODEL: ${modelRef}`);
-	}
-
-	if (matches.length > 1) {
-		const providers = matches.map((model) => model.provider).join(", ");
-		throw new Error(
-			`PI_MODEL is ambiguous. Use provider/modelId instead. Matches: ${providers}`,
-		);
-	}
-
-	return matches[0];
+	return result;
 }
 
 function stringifyToolData(value: unknown): string {

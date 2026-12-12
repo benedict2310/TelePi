@@ -56,12 +56,11 @@
     "@earendil-works/pi-coding-agent": "^1.10.0",
     "@grammyjs/auto-retry": "^2.0.2",
     "grammy": "^1.48.0",
-    "minimatch": "^11.0.12",
     "undici": "8.14.1"
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {
-      "minimatch@11.0.9": "$minimatch"
+      "minimatch@11.0.9": "11.0.12"
     }
   },
   "optionalDependencies": {

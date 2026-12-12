@@ -17,7 +17,7 @@ import {
 } from "./bot/command-picker.js";
 import { createBasicCommandHandlers } from "./bot/commands/basic.js";
 import { createContextCommandHandlers } from "./bot/commands/context.js";
-import { createModelCommandHandlers } from "./bot/commands/model.js";
+import { createModelCommandHandlers, type PendingModelPicker } from "./bot/commands/model.js";
 import { createSessionCommandHandlers } from "./bot/commands/sessions.js";
 import { createTreeCommandHandlers } from "./bot/commands/tree.js";
 import { createExtensionDialogManager } from "./bot/extension-dialogs.js";
@@ -66,7 +66,6 @@ import {
 	getPiSessionContextKey,
 	type PiSessionContext,
 	type PiSessionInfo,
-	type PiSessionModelOption,
 	type PiSessionRegistry,
 	type PiSessionService,
 } from "./pi-session.js";
@@ -151,9 +150,7 @@ export function createBot(
 	const pendingSessionButtons = new Map<ContextKey, KeyboardItem[]>();
 	const pendingWorkspacePicks = new Map<ContextKey, string[]>();
 	const pendingWorkspaceButtons = new Map<ContextKey, KeyboardItem[]>();
-	const pendingModelPicks = new Map<ContextKey, PiSessionModelOption[]>();
-	const pendingModelButtons = new Map<ContextKey, KeyboardItem[]>();
-	const pendingModelExtraButtons = new Map<ContextKey, KeyboardItem[]>();
+	const pendingModelPicks = new Map<ContextKey, PendingModelPicker>();
 	const pendingThinkingPicks = new Map<ContextKey, PendingThinkingPick>();
 	const pendingTreeNavs = new Map<ContextKey, string>();
 	const pendingTreeViews = new Map<ContextKey, PendingTreeView>();
@@ -340,8 +337,6 @@ export function createBot(
 		pendingWorkspacePicks.delete(contextKey);
 		pendingWorkspaceButtons.delete(contextKey);
 		pendingModelPicks.delete(contextKey);
-		pendingModelButtons.delete(contextKey);
-		pendingModelExtraButtons.delete(contextKey);
 		pendingThinkingPicks.delete(contextKey);
 		pendingTreeNavs.delete(contextKey);
 		pendingTreeViews.delete(contextKey);
@@ -449,7 +444,6 @@ export function createBot(
 		prefix: string,
 		buttonsMap: Map<ContextKey, KeyboardItem[]>,
 		expiredMessage: string,
-		extraButtonsMap?: Map<ContextKey, KeyboardItem[]>,
 	): void => {
 		bot.callbackQuery(pattern, async (ctx) => {
 			const target = getTelegramTarget(ctx);
@@ -470,12 +464,7 @@ export function createBot(
 			await ctx.answerCallbackQuery();
 
 			try {
-				const keyboard = buildKeyboard(
-					buttons,
-					page,
-					prefix,
-					extraButtonsMap?.get(contextKey) ?? [],
-				);
+				const keyboard = buildKeyboard(buttons, page, prefix);
 				await bot.api.editMessageReplyMarkup(target.chatId, messageId, {
 					reply_markup: keyboard,
 				});
@@ -643,8 +632,8 @@ export function createBot(
 		isBusy,
 		refreshChatScopedCommands,
 		pendingModelPicks,
-		pendingModelButtons,
-		pendingModelExtraButtons,
+		beginSwitching: (target) => chatState.beginSwitching(target),
+		endSwitching: (target) => chatState.endSwitching(target),
 		buildKeyboard,
 		safeReply,
 		safeEditMessage: (target, messageId, text, options) =>
@@ -868,7 +857,7 @@ export function createBot(
 			return;
 		}
 
-		await handleModelCommand(ctx, target);
+		await handleModelCommand(ctx, target, ctx.match);
 	});
 
 	bot.command("thinking", async (ctx) => {
@@ -1044,13 +1033,6 @@ export function createBot(
 		"newws",
 		pendingWorkspaceButtons,
 		"Expired, run /new again",
-	);
-	handlePageCallback(
-		/^model_page_(\d+)$/,
-		"model",
-		pendingModelButtons,
-		"Expired, run /model again",
-		pendingModelExtraButtons,
 	);
 	handlePageCallback(
 		/^branch_page_(\d+)$/,
@@ -1315,71 +1297,55 @@ export function createBot(
 		}
 	});
 
-	bot.callbackQuery("model_show_all", async (ctx) => {
+	// Recognize old keyboards too, so pre-upgrade buttons get an expiry notice.
+	bot.callbackQuery(/^model_(?:([a-f0-9]{12})_)?(show_all|page_\d+|\d+)$/, async (ctx) => {
 		const target = getTelegramTarget(ctx);
+		if (!target) return;
 		const messageId = ctx.callbackQuery.message?.message_id;
-
-		if (!target || !messageId) {
-			return;
-		}
-
 		const contextKey = getContextKey(target);
 		const piSession = getExistingSession(target);
-		const models = pendingModelPicks.get(contextKey);
-		if (!models || models.length === 0 || !piSession) {
+		const pick = pendingModelPicks.get(contextKey);
+		const info = piSession?.getInfo();
+		const action = ctx.match[2];
+		if (!piSession || !pick || pick.prefix !== `model_${ctx.match[1]}` ||
+			pick.sessionId !== info?.sessionId || pick.currentModel !== info.model) {
 			await ctx.answerCallbackQuery({ text: "Expired, run /model again" });
 			return;
 		}
 
+		if (action.startsWith("page_") && messageId) {
+			await ctx.answerCallbackQuery();
+			const keyboard = buildKeyboard(pick.buttons, Number(action.slice(5)), pick.prefix, pick.extras);
+			try {
+				await bot.api.editMessageReplyMarkup(target.chatId, messageId, { reply_markup: keyboard });
+			} catch (error) {
+				if (!isMessageNotModifiedError(error)) console.error("Failed to update model keyboard page", error);
+			}
+			return;
+		}
 		if (isBusy(target)) {
-			await ctx.answerCallbackQuery({
-				text: "Wait for the current prompt to finish",
-			});
+			await ctx.answerCallbackQuery({ text: "Wait for the current prompt to finish" });
 			return;
 		}
-
-		await ctx.answerCallbackQuery({ text: "Loading all models..." });
-		await renderModelPicker(ctx, target, piSession, {
-			showAll: true,
-			messageId,
-		});
-	});
-
-	bot.callbackQuery(/^model_(\d+)$/, async (ctx) => {
-		const target = getTelegramTarget(ctx);
-		const messageId = ctx.callbackQuery.message?.message_id;
-		const index = Number.parseInt(ctx.match?.[1] ?? "", 10);
-
-		if (!target || Number.isNaN(index)) {
+		if (action === "show_all" && pick.extras.length && messageId) {
+			pendingModelPicks.delete(contextKey);
+			await ctx.answerCallbackQuery({ text: "Loading all models..." });
+			await renderModelPicker(ctx, target, piSession, { showAll: true, messageId });
 			return;
 		}
-
-		const contextKey = getContextKey(target);
-		const piSession = getExistingSession(target);
-		const models = pendingModelPicks.get(contextKey);
-		if (!models || !models[index] || !piSession) {
+		const selected = pick.models[Number(action)];
+		if (!selected) {
 			await ctx.answerCallbackQuery({ text: "Expired, run /model again" });
 			return;
 		}
-
-		if (isBusy(target)) {
-			await ctx.answerCallbackQuery({
-				text: "Wait for the current prompt to finish",
-			});
-			return;
-		}
-
-		await ctx.answerCallbackQuery({ text: "Switching model..." });
 		pendingModelPicks.delete(contextKey);
-		pendingModelButtons.delete(contextKey);
-		pendingModelExtraButtons.delete(contextKey);
-
 		chatState.beginSwitching(target);
 		try {
+			await answerCallbackQuerySafely(ctx, { text: "Switching model..." });
 			const modelName = await piSession.setModel(
-				models[index].provider,
-				models[index].id,
-				models[index].thinkingLevel,
+				selected.provider,
+				selected.id,
+				selected.thinkingLevel,
 			);
 			pendingThinkingPicks.delete(contextKey);
 			const thinkingLevel = piSession.getThinkingLevel();

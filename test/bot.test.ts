@@ -1080,7 +1080,7 @@ describe("createBot", () => {
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/thinking" } }));
 		const callbackData = getReplyMarkupData(api)[1]!;
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
-		await bot.handleUpdate(createCallbackUpdate("model_1"));
+		await bot.handleUpdate(createCallbackUpdate(getReplyMarkupData(api, 1)[1]!));
 
 		await bot.handleUpdate(createCallbackUpdate(callbackData));
 
@@ -2061,6 +2061,61 @@ describe("createBot", () => {
 		await pending;
 	});
 
+	it("searches all model names and filters by provider", async () => {
+		const { bot, api, pi } = setupBot();
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model provider:OPENAI GPT-4" } }));
+		expect(getReplyMarkupTexts(api)).toEqual(["openai/gpt-4o · GPT-4o"]);
+		expect(pi.service.listModels).toHaveBeenCalledWith(true);
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model Claude Sonnet" } }));
+		expect(getReplyMarkupTexts(api, 1)).toEqual(["✅ anthropic/claude-sonnet-4-5 · Claude Sonnet"]);
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model provider:openai Claude" } }));
+		expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("No matching models");
+	});
+
+	it("expires old model keyboards on replacement and session change", async () => {
+		const { bot, api, pi } = setupBot();
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
+		const old = getReplyMarkupData(api)[0]!;
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model gpt" } }));
+		const recent = getReplyMarkupData(api, 1)[0]!;
+		expect(recent).not.toBe(old);
+		await bot.handleUpdate(createCallbackUpdate(old));
+		expect(api.answerCallbackQuery).toHaveBeenLastCalledWith("cb_1", { text: "Expired, run /model again" });
+		vi.mocked(pi.service.getInfo).mockReturnValue({ ...pi.service.getInfo(), sessionId: "other" });
+		await bot.handleUpdate(createCallbackUpdate(recent));
+		expect(pi.service.setModel).not.toHaveBeenCalled();
+	});
+
+	it("refreshes only on request and displays provider warnings with the available models", async () => {
+		const refreshModels = vi.fn().mockResolvedValue(["Could not refresh openai."]);
+		const { bot, api } = setupBot({ piSessionOverrides: { refreshModels } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
+		expect(refreshModels).not.toHaveBeenCalled();
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model refresh" } }));
+		expect(refreshModels).toHaveBeenCalledOnce();
+		expect(api.sendMessage.mock.calls[1]?.[1]).toContain("Could not refresh openai");
+		expect(getReplyMarkupData(api, 2)).toHaveLength(2);
+	});
+
+	it("keeps the picker usable after a refresh error and avoids exposing provider details", async () => {
+		const refreshModels = vi.fn().mockRejectedValue(new Error("sensitive details"));
+		const { bot, api } = setupBot({ piSessionOverrides: { refreshModels } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model refresh" } }));
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain("Refresh failed");
+		expect(api.sendMessage.mock.calls[0]?.[1]).not.toContain("sensitive");
+		expect(getReplyMarkupData(api, 1)).toHaveLength(2);
+	});
+
+	it("blocks model refresh while streaming", async () => {
+		const refreshModels = vi.fn();
+		const { bot, api } = setupBot({
+			piSessionOverrides: { refreshModels, isStreaming: vi.fn().mockReturnValue(true) },
+		});
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/model refresh" } }));
+		expect(refreshModels).not.toHaveBeenCalled();
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain("Wait for the current prompt");
+	});
+
 	it("shows scoped models by default, can expand to all models, and handles model selection", async () => {
 		const scopedModels = [
 			{
@@ -2094,11 +2149,12 @@ describe("createBot", () => {
 		});
 
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
+		const prefix = getReplyMarkupData(api)[0]!.slice(0, -2);
 		expect(api.sendMessage.mock.calls[0]?.[1]).toContain("Select a model");
 		expect(api.sendMessage.mock.calls[0]?.[1]).toContain(
 			"Showing the current Pi model scope.",
 		);
-		expect(getReplyMarkupData(api)).toEqual(["model_0", "model_show_all"]);
+		expect(getReplyMarkupData(api)).toEqual([`${prefix}_0`, `${prefix}_show_all`]);
 		expect(getReplyMarkupTexts(api)).toEqual([
 			"✅ github-copilot/codex · Codex : high",
 			"Show all models",
@@ -2106,17 +2162,19 @@ describe("createBot", () => {
 		expect(listModels).toHaveBeenNthCalledWith(1, false);
 		expect(listModels).toHaveBeenNthCalledWith(2, true);
 
-		await bot.handleUpdate(createCallbackUpdate("model_show_all"));
+		await bot.handleUpdate(createCallbackUpdate(`${prefix}_show_all`));
 		expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", {
 			text: "Loading all models...",
 		});
-		expect(getEditedReplyMarkupData(api)).toEqual(["model_0", "model_1"]);
+		const expanded = getEditedReplyMarkupData(api)[0]!.slice(0, -2);
+		expect(expanded).not.toBe(prefix);
+		expect(getEditedReplyMarkupData(api)).toEqual([`${expanded}_0`, `${expanded}_1`]);
 		expect(getEditedReplyMarkupTexts(api)).toEqual([
 			"openai/codex · Codex",
 			"✅ github-copilot/codex · Codex : high",
 		]);
 
-		await bot.handleUpdate(createCallbackUpdate("model_0"));
+		await bot.handleUpdate(createCallbackUpdate(`${expanded}_0`));
 		expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", {
 			text: "Switching model...",
 		});
@@ -2129,7 +2187,7 @@ describe("createBot", () => {
 	});
 
 	it("applies the scoped thinking-level override when selecting a scoped model", async () => {
-		const { bot, pi } = setupBot({
+		const { bot, pi, api } = setupBot({
 			piSessionOverrides: {
 				listModels: vi.fn().mockResolvedValue([
 					{
@@ -2145,7 +2203,8 @@ describe("createBot", () => {
 		});
 
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
-		await bot.handleUpdate(createCallbackUpdate("model_0"));
+		const prefix = getReplyMarkupData(api)[0]!.slice(0, -2);
+		await bot.handleUpdate(createCallbackUpdate(`${prefix}_0`));
 
 		expect(pi.service.setModel).toHaveBeenCalledWith(
 			"github-copilot",
@@ -2183,22 +2242,23 @@ describe("createBot", () => {
 		});
 
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
+		const prefix = getReplyMarkupData(api)[0]!.slice(0, -2);
 		expect(getReplyMarkupData(api)).toEqual([
-			"model_0",
-			"model_1",
-			"model_2",
-			"model_3",
-			"model_4",
-			"model_5",
+			`${prefix}_0`,
+			`${prefix}_1`,
+			`${prefix}_2`,
+			`${prefix}_3`,
+			`${prefix}_4`,
+			`${prefix}_5`,
 			"noop_page",
-			"model_page_1",
-			"model_show_all",
+			`${prefix}_page_1`,
+			`${prefix}_show_all`,
 		]);
 
-		await bot.handleUpdate(createCallbackUpdate("model_page_1"));
+		await bot.handleUpdate(createCallbackUpdate(`${prefix}_page_1`));
 		expect(
 			getEditedReplyMarkupButtons(api).map((button) => button.callback_data),
-		).toEqual(["model_6", "model_page_0", "noop_page", "model_show_all"]);
+		).toEqual([`${prefix}_6`, `${prefix}_page_0`, "noop_page", `${prefix}_show_all`]);
 	});
 
 	it("paginates model pickers across all available models", async () => {
@@ -2214,29 +2274,30 @@ describe("createBot", () => {
 		});
 
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
+		const prefix = getReplyMarkupData(api)[0]!.slice(0, -2);
 		expect(getReplyMarkupData(api)).toEqual([
-			"model_0",
-			"model_1",
-			"model_2",
-			"model_3",
-			"model_4",
-			"model_5",
+			`${prefix}_0`,
+			`${prefix}_1`,
+			`${prefix}_2`,
+			`${prefix}_3`,
+			`${prefix}_4`,
+			`${prefix}_5`,
 			"noop_page",
-			"model_page_1",
+			`${prefix}_page_1`,
 		]);
 
-		await bot.handleUpdate(createCallbackUpdate("model_page_3"));
+		await bot.handleUpdate(createCallbackUpdate(`${prefix}_page_3`));
 		expect(
 			getEditedReplyMarkupButtons(api).map((button) => button.callback_data),
 		).toEqual([
-			"model_18",
-			"model_19",
-			"model_20",
-			"model_page_2",
+			`${prefix}_18`,
+			`${prefix}_19`,
+			`${prefix}_20`,
+			`${prefix}_page_2`,
 			"noop_page",
 		]);
 
-		await bot.handleUpdate(createCallbackUpdate("model_20"));
+		await bot.handleUpdate(createCallbackUpdate(`${prefix}_20`));
 		expect(pi.service.setModel).toHaveBeenCalledWith(
 			"provider20",
 			"model-20",
@@ -4945,7 +5006,7 @@ describe("createBot", () => {
 		await failedModel.bot.handleUpdate(
 			createTestUpdate({ message: { text: "/model" } }),
 		);
-		await failedModel.bot.handleUpdate(createCallbackUpdate("model_1"));
+		await failedModel.bot.handleUpdate(createCallbackUpdate(getReplyMarkupData(failedModel.api)[1]!));
 		expect(failedModel.api.editMessageText.mock.calls.at(-1)?.[2]).toContain(
 			"model failed",
 		);
@@ -5050,7 +5111,7 @@ describe("createBot", () => {
 		await editFallback.bot.handleUpdate(
 			createTestUpdate({ message: { text: "/model" } }),
 		);
-		await editFallback.bot.handleUpdate(createCallbackUpdate("model_1"));
+		await editFallback.bot.handleUpdate(createCallbackUpdate(getReplyMarkupData(editFallback.api)[1]!));
 		expect(editFallback.api.editMessageText).toHaveBeenCalledTimes(2);
 		expect(
 			editFallback.api.editMessageText.mock.calls[1]?.[3]?.parse_mode,
@@ -5063,7 +5124,7 @@ describe("createBot", () => {
 		await notModified.bot.handleUpdate(
 			createTestUpdate({ message: { text: "/model" } }),
 		);
-		await notModified.bot.handleUpdate(createCallbackUpdate("model_1"));
+		await notModified.bot.handleUpdate(createCallbackUpdate(getReplyMarkupData(notModified.api)[1]!));
 		expect(notModified.api.editMessageText).toHaveBeenCalledTimes(1);
 
 		const longResponse = setupBot();

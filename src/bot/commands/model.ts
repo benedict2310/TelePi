@@ -1,10 +1,30 @@
+import { randomBytes } from "node:crypto";
 import { type Context } from "grammy";
 
 import { escapeHTML } from "../../format.js";
 import type { PiSessionContext, PiSessionInfo, PiSessionModelOption, PiSessionService } from "../../pi-session.js";
 import { type KeyboardItem } from "../keyboard.js";
-import { renderFailedText, renderPrefixedError, renderSessionInfoPlain, renderSessionInfoHTML } from "../message-rendering.js";
+import { renderPrefixedError } from "../message-rendering.js";
 import type { TextOptions } from "../telegram-transport.js";
+
+export interface PendingModelPicker {
+  prefix: string;
+  sessionId: string;
+  currentModel?: string;
+  models: PiSessionModelOption[];
+  buttons: KeyboardItem[];
+  extras: KeyboardItem[];
+}
+
+function filterModels(models: PiSessionModelOption[], query: string) {
+  const match = /^provider:(\S+)\s*(.*)$/i.exec(query);
+  const provider = match?.[1].toLowerCase();
+  const search = (match?.[2] ?? query).toLowerCase();
+  return models.filter((model) =>
+    (!provider || model.provider.toLowerCase() === provider) &&
+    `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(search),
+  );
+}
 
 export function createModelCommandHandlers(deps: {
   getContextKey: (target: PiSessionContext) => string;
@@ -12,9 +32,9 @@ export function createModelCommandHandlers(deps: {
   getOrCreateSession: (target: PiSessionContext) => Promise<PiSessionService>;
   isBusy: (target: PiSessionContext) => boolean;
   refreshChatScopedCommands: (target: PiSessionContext, piSession: PiSessionService) => Promise<void>;
-  pendingModelPicks: Map<string, PiSessionModelOption[]>;
-  pendingModelButtons: Map<string, KeyboardItem[]>;
-  pendingModelExtraButtons: Map<string, KeyboardItem[]>;
+  pendingModelPicks: Map<string, PendingModelPicker>;
+  beginSwitching: (target: PiSessionContext) => void;
+  endSwitching: (target: PiSessionContext) => void;
   buildKeyboard: (
     items: KeyboardItem[],
     page: number,
@@ -32,8 +52,8 @@ export function createModelCommandHandlers(deps: {
     isBusy,
     refreshChatScopedCommands,
     pendingModelPicks,
-    pendingModelButtons,
-    pendingModelExtraButtons,
+    beginSwitching,
+    endSwitching,
     buildKeyboard,
     safeReply,
     safeEditMessage,
@@ -44,15 +64,18 @@ export function createModelCommandHandlers(deps: {
     ctx: Context,
     target: PiSessionContext,
     piSession: PiSessionService,
-    options?: { showAll?: boolean; messageId?: number },
+    options?: { showAll?: boolean; messageId?: number; query?: string },
   ): Promise<void> => {
     const contextKey = getContextKey(target);
-    const showAll = options?.showAll ?? false;
+    pendingModelPicks.delete(contextKey);
+    const query = options?.query ?? "";
+    const showAll = options?.showAll ?? Boolean(query);
     const messageId = options?.messageId;
-    const models = await piSession.listModels(showAll);
+    const info = piSession.getInfo();
+    const models = filterModels(await piSession.listModels(showAll), query);
 
     if (models.length === 0) {
-      const message = "No models available.";
+      const message = query ? "No matching models. Try /model to clear the filter." : "No models available.";
       if (messageId) {
         await safeEditMessage(target, messageId, escapeHTML(message), { fallbackText: message });
       } else {
@@ -61,7 +84,7 @@ export function createModelCommandHandlers(deps: {
       return;
     }
 
-    pendingModelPicks.set(contextKey, models);
+    const prefix = `model_${randomBytes(6).toString("hex")}`;
 
     const modelButtons = models.map((model, index) => {
       const modelRef = `${model.provider}/${model.id}`;
@@ -69,21 +92,22 @@ export function createModelCommandHandlers(deps: {
       const thinkingSuffix = model.thinkingLevel ? ` : ${model.thinkingLevel}` : "";
       return {
         label: `${model.current ? "✅ " : ""}${modelRef}${nameSuffix}${thinkingSuffix}`,
-        callbackData: `model_${index}`,
+        callbackData: `${prefix}_${index}`,
       };
     });
-    pendingModelButtons.set(contextKey, modelButtons);
 
     let extraButtons: KeyboardItem[] = [];
     if (!showAll) {
       const allModels = await piSession.listModels(true);
       if (allModels.length > models.length) {
-        extraButtons = [{ label: "Show all models", callbackData: "model_show_all" }];
+        extraButtons = [{ label: "Show all models", callbackData: `${prefix}_show_all` }];
       }
     }
-    pendingModelExtraButtons.set(contextKey, extraButtons);
+    pendingModelPicks.set(contextKey, {
+      prefix, sessionId: info.sessionId, currentModel: info.model,
+      models, buttons: modelButtons, extras: extraButtons,
+    });
 
-    const info = piSession.getInfo();
     const currentModelText = info.model ? `Current: ${info.model}` : "No model selected";
     const scopeHint = extraButtons.length > 0 ? "Showing the current Pi model scope." : undefined;
     const html = ["<b>Select a model</b>", escapeHTML(currentModelText), scopeHint ? `<i>${escapeHTML(scopeHint)}</i>` : undefined]
@@ -92,7 +116,7 @@ export function createModelCommandHandlers(deps: {
     const fallbackText = ["Select a model", currentModelText, scopeHint]
       .filter((line): line is string => line !== undefined)
       .join("\n");
-    const replyMarkup = buildKeyboard(modelButtons, 0, "model", extraButtons);
+    const replyMarkup = buildKeyboard(modelButtons, 0, prefix, extraButtons);
 
     if (messageId) {
       await safeEditMessage(target, messageId, html, { fallbackText, replyMarkup });
@@ -102,7 +126,13 @@ export function createModelCommandHandlers(deps: {
     await safeReply(ctx, html, { fallbackText, replyMarkup }, target);
   };
 
-  const handleModelCommand = async (ctx: Context, target: PiSessionContext): Promise<void> => {
+  const handleModelCommand = async (ctx: Context, target: PiSessionContext, args = ""): Promise<void> => {
+    const query = args.trim();
+    const refresh = query.toLowerCase() === "refresh";
+    if (refresh && isBusy(target)) {
+      await safeReply(ctx, "Wait for the current prompt to finish.", {}, target);
+      return;
+    }
     const existing = getExistingSession(target);
     const hadActiveSession = existing?.hasActiveSession() === true;
     const piSession = await getOrCreateSession(target);
@@ -125,7 +155,26 @@ export function createModelCommandHandlers(deps: {
     }
 
     await refreshChatScopedCommands(target, piSession);
-    await renderModelPicker(ctx, target, piSession);
+    if (!refresh) {
+      await renderModelPicker(ctx, target, piSession, { query });
+      return;
+    }
+
+    pendingModelPicks.delete(getContextKey(target));
+    beginSwitching(target);
+    try {
+      let status: string;
+      try {
+        const warnings = await piSession.refreshModels();
+        status = warnings.length ? warnings.join("\n").slice(0, 1000) : "Model catalog refreshed.";
+      } catch {
+        status = "Refresh failed. Showing the last available models.";
+      }
+      await safeReply(ctx, escapeHTML(status), { fallbackText: status }, target);
+      await renderModelPicker(ctx, target, piSession, { showAll: true });
+    } finally {
+      endSwitching(target);
+    }
   };
 
   return {

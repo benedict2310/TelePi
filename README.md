@@ -201,10 +201,18 @@ node dist/cli.js start
 | `/session` | Show current session details (ID, file, workspace, model) |
 | `/sessions` | List all sessions across all workspaces with tap-to-switch buttons |
 | `/sessions <path\|id>` | Switch directly to a specific session file or session ID/prefix |
-| `/model` | Pick a different AI model from an inline keyboard |
+| `/model` | Choose from your Pi model scope or tap **Show all models** |
+| `/model astra` | Search all available models by name or ID |
+| `/model provider:openai` | Filter by provider. Add a search term to narrow the list, for example `/model provider:openai astra` |
+| `/model refresh` | Reload local models and request updated catalogs from providers that support discovery |
+| `/thinking` | Pick a reasoning level supported by the current model |
 | `/tree` | View the session entry tree; navigate with inline buttons |
 | `/branch <id>` | Navigate to a specific entry ID (with confirmation) |
 | `/label [args]` | Add or clear labels on entries for easy reference |
+
+Opening a new model picker expires the previous one in the same chat or topic. A refresh leaves the current model selected. TelePi reports provider failures and shows available models. With `PI_OFFLINE=1`, refresh uses local data only.
+
+TelePi uses Pi’s model resolver for `PI_MODEL` and `enabledModels`. Use a provider prefix when an ID is ambiguous. For example, `PI_MODEL=openai/gpt-6.3-astra:high` selects Astra with high reasoning effort. Register custom models in Pi’s `models.json` first. TelePi reads credential changes from Pi’s `auth.json` without a restart and waits for pending credential writes during shutdown.
 
 Sessions, inline keyboards, and `/retry` state are isolated per Telegram chat/topic, so forum topics can be used independently without colliding with each other.
 

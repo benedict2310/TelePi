@@ -18,7 +18,6 @@ const mockState = vi.hoisted(() => {
 	const createdSessions: Array<{ session: any; options: any }> = [];
 	const createdRuntimes: Array<{ runtime: any; options: any }> = [];
 	const modelRegistryInstances: any[] = [];
-	const authStorageInstances: any[] = [];
 	const sessionSubscribers = new WeakMap<object, (event: any) => void>();
 	const sessionPathWorkspaces = new Map<string, string>();
 	const resolvedSessionPaths = new Map<string, string>();
@@ -138,6 +137,8 @@ const mockState = vi.hoisted(() => {
 			model: options.model ?? models[0],
 			thinkingLevel: options.thinkingLevel ?? "medium",
 			scopedModels: options.scopedModels ?? [],
+			setScopedModels: vi.fn((scope) => { session.scopedModels = scope; }),
+			getAvailableThinkingLevels: vi.fn().mockReturnValue(["off"]),
 			isStreaming: false,
 			agent: {
 				state: {
@@ -385,22 +386,17 @@ const mockState = vi.hoisted(() => {
 		.fn()
 		.mockReturnValue([{ name: "mock-tool", description: "Mock tool" }]);
 
-	const AuthStorage = {
-		create: vi.fn().mockImplementation(() => {
-			const instance = {
-				kind: "auth-storage",
-				reload: vi.fn(),
-			};
-			authStorageInstances.push(instance);
-			return instance;
-		}),
-	};
-
 	const ModelRuntime = {
 		create: vi.fn().mockImplementation(async (options: any) => ({
 			kind: "model-runtime",
 			options,
 			getAvailable: vi.fn().mockResolvedValue(models),
+			getModels: () => models,
+			getError: vi.fn(),
+			getModel: (provider: string, id: string) =>
+				models.find((model) => model.provider === provider && model.id === id),
+			hasConfiguredAuth: () => true,
+			refresh: vi.fn().mockResolvedValue({ errors: new Map(), aborted: false }),
 		})),
 	};
 
@@ -459,12 +455,10 @@ const mockState = vi.hoisted(() => {
 		createdSessions,
 		createdRuntimes,
 		modelRegistryInstances,
-		authStorageInstances,
 		createAgentSession,
 		createAgentSessionRuntime,
 		createAgentSessionServices,
 		createCodingTools,
-		AuthStorage,
 		ModelRegistry,
 		ModelRuntime,
 		SessionManager,
@@ -489,12 +483,10 @@ const mockState = vi.hoisted(() => {
 			modelRegistryInstances.length = 0;
 			sessionPathWorkspaces.clear();
 			resolvedSessionPaths.clear();
-			authStorageInstances.length = 0;
 			createAgentSession.mockClear();
 			createAgentSessionRuntime.mockClear();
 			createAgentSessionServices.mockClear();
 			createCodingTools.mockClear();
-			AuthStorage.create.mockClear();
 			ModelRegistry.mockClear();
 			ModelRuntime.create.mockClear();
 			SessionManager.create.mockClear();
@@ -530,12 +522,12 @@ const mockState = vi.hoisted(() => {
 	};
 });
 
-vi.mock("@earendil-works/pi-coding-agent", () => ({
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@earendil-works/pi-coding-agent")>()),
 	createAgentSessionFromServices: mockState.createAgentSession,
 	createAgentSessionRuntime: mockState.createAgentSessionRuntime,
 	createAgentSessionServices: mockState.createAgentSessionServices,
 	createCodingTools: mockState.createCodingTools,
-	AuthStorage: mockState.AuthStorage,
 	ModelRegistry: mockState.ModelRegistry,
 	ModelRuntime: mockState.ModelRuntime,
 	SessionManager: mockState.SessionManager,
@@ -591,9 +583,8 @@ describe("PiSessionService", () => {
 	it("creates a session service and initializes the Pi session runtime", async () => {
 		const service = await PiSessionService.create(createConfig());
 
-		expect(mockState.AuthStorage.create).not.toHaveBeenCalled();
 		expect(mockState.ModelRuntime.create).toHaveBeenCalledWith({
-			credentials: expect.anything(),
+			authPath: "/mock-agent/auth.json",
 			modelsPath: "/mock-agent/models.json",
 		});
 		expect(mockState.ModelRegistry).toHaveBeenCalledTimes(1);
@@ -940,10 +931,62 @@ describe("PiSessionService", () => {
 		}
 		try {
 			await expect(PiSessionService.create(createConfig({ piModel }))).rejects.toThrow(
-				"PI_MODEL is ambiguous. Use provider/modelId instead. Matches: openai, openai-codex",
+				"is ambiguous across providers",
 			);
 		} finally {
 			mockState.models.length = count;
+		}
+	});
+
+	it("passes a thinking suffix from PI_MODEL through the Pi resolver", async () => {
+		await PiSessionService.create(createConfig({ piModel: "openai/gpt-4o:high" }));
+		expect(mockState.createAgentSession).toHaveBeenCalledWith(
+			expect.objectContaining({ model: mockState.models[1], thinkingLevel: "high" }),
+		);
+	});
+
+	it("refreshes provider catalogs on demand and re-evaluates the active scope", async () => {
+		const service = await PiSessionService.create(createConfig());
+		const { services, session } = mockState.createdRuntimes[0].runtime;
+		services.settingsManager.getEnabledModels.mockReturnValue(["openai/*:high"]);
+		services.modelRuntime.refresh.mockResolvedValue({
+			aborted: true, errors: new Map([["local", new Error("private details")]]),
+		});
+		await expect(service.refreshModels()).resolves.toEqual([
+			"Model refresh timed out.", "Could not refresh local.",
+		]);
+		expect(services.modelRuntime.refresh).toHaveBeenCalledWith({
+			allowNetwork: true, force: true, signal: expect.any(AbortSignal),
+		});
+		expect(session.scopedModels).toEqual([{ model: mockState.models[1], thinkingLevel: "high" }]);
+	});
+
+	it("respects PI_OFFLINE and reports model configuration errors during refresh", async () => {
+		vi.stubEnv("PI_OFFLINE", "1");
+		try {
+			const service = await PiSessionService.create(createConfig());
+			const { modelRuntime } = mockState.createdRuntimes[0].runtime.services;
+			modelRuntime.getError.mockReturnValue("sensitive config error");
+			expect(await service.refreshModels()).toEqual([
+				"Offline mode. Reloaded local models only.",
+				"Check your Pi models.json configuration.",
+			]);
+			expect(modelRuntime.refresh).toHaveBeenCalledWith(expect.objectContaining({ allowNetwork: false }));
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("keeps a colon in registered model IDs before resolving thinking suffixes", async () => {
+		const model = { provider: "local", id: "qwen:latest", name: "Qwen" };
+		mockState.models.push(model);
+		try {
+			await PiSessionService.create(createConfig({ piModel: "local/qwen:latest:high" }));
+			expect(mockState.createAgentSession).toHaveBeenCalledWith(
+				expect.objectContaining({ model, thinkingLevel: "high" }),
+			);
+		} finally {
+			mockState.models.pop();
 		}
 	});
 
@@ -2166,18 +2209,17 @@ describe("PiSessionService", () => {
 		expect(service.getThinkingLevels()).toEqual(["off"]);
 	});
 
+	it("does not offer thinking levels without a selected model", async () => {
+		const service = await PiSessionService.create(createConfig());
+		mockState.createdSessions[0].session.model = undefined;
+		expect(service.getThinkingLevels()).toEqual([]);
+	});
+
 	it("returns multiple thinking levels for a reasoning model", async () => {
 		const service = await PiSessionService.create(createConfig());
 		const currentSession = mockState.createdSessions[0]?.session;
-		currentSession.model = { ...currentSession.model, reasoning: true };
-
-		expect(service.getThinkingLevels()).toEqual([
-			"off",
-			"minimal",
-			"low",
-			"medium",
-			"high",
-		]);
+		currentSession.getAvailableThinkingLevels.mockReturnValue(["low", "max"]);
+		expect(service.getThinkingLevels()).toEqual(["low", "max"]);
 	});
 
 	it("sets supported thinking levels and rejects unsupported levels", async () => {
@@ -2612,6 +2654,23 @@ describe("PiSessionService", () => {
 			modelFallbackMessage: undefined,
 			model: undefined,
 		});
+	});
+
+	it("awaits Pi runtime disposal including credential writes before shutdown completes", async () => {
+		const registry = await PiSessionRegistry.create(createConfig());
+		await registry.getOrCreate({ chatId: 1 });
+		const { runtime } = mockState.createdRuntimes[0];
+		const writes = Promise.withResolvers<void>();
+		runtime.dispose.mockReturnValue(writes.promise);
+		const done = vi.fn();
+		const closing = registry.dispose().then(done);
+		await expect(registry.getOrCreate({ chatId: 2 })).rejects.toThrow("shutting down");
+		expect(done).not.toHaveBeenCalled();
+		writes.resolve();
+		await closing;
+		await registry.dispose();
+		expect(runtime.dispose).toHaveBeenCalledOnce();
+		expect(done).toHaveBeenCalledOnce();
 	});
 
 	it("removes and disposes individual context services", async () => {
