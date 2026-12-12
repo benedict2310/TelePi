@@ -446,6 +446,7 @@ const mockState = vi.hoisted(() => {
 			getEnabledModels: vi.fn().mockReturnValue(undefined),
 			getDefaultProvider: vi.fn().mockReturnValue(undefined),
 			getDefaultModel: vi.fn().mockReturnValue(undefined),
+			setDefaultModelAndProvider: vi.fn(),
 			drainErrors: vi.fn().mockReturnValue([]),
 		})),
 	};
@@ -568,6 +569,8 @@ describe("PiSessionService", () => {
 		piSessionPath: undefined,
 		piModel: undefined,
 		toolVerbosity: "summary",
+		reactionOnReceipt: false,
+		reactionEmojis: ["👀"],
 		promptInboxDir: undefined,
 		promptInboxIntervalMs: 60000,
 		...overrides,
@@ -2710,5 +2713,75 @@ describe("PiSessionService", () => {
 			"Session removed during initialization",
 		);
 		expect(registry.get({ chatId: 11, messageThreadId: 4 })).toBeUndefined();
+	});
+
+	it("does not write a model selection to Pi's shared settings", async () => {
+		const service = await PiSessionService.create(createConfig());
+		const runtime = mockState.createdRuntimes[0]?.runtime;
+
+		await expect(service.setModel("openai", "gpt-4o")).resolves.toBe(
+			"openai/gpt-4o",
+		);
+		expect(
+			runtime.services.settingsManager.setDefaultModelAndProvider,
+		).not.toHaveBeenCalled();
+	});
+
+	it("re-applies the chat's selected model to its next new session", async () => {
+		const service = await PiSessionService.create(createConfig());
+
+		await expect(service.setModel("openai", "gpt-4o")).resolves.toBe(
+			"openai/gpt-4o",
+		);
+		const result = await service.newSession();
+		const nextSession = mockState.createdSessions.at(-1)?.session;
+
+		expect(result.created).toBe(true);
+		expect(nextSession.model).toMatchObject({
+			provider: "openai",
+			id: "gpt-4o",
+		});
+		expect(
+			mockState.createdRuntimes[0]?.runtime.services.settingsManager
+				.setDefaultModelAndProvider,
+		).not.toHaveBeenCalled();
+	});
+
+	it("keeps the remembered model isolated between chat/topic services", async () => {
+		const registry = await PiSessionRegistry.create(createConfig());
+		const root = await registry.getOrCreate({ chatId: 1 });
+		await root.setModel("openai", "gpt-4o");
+
+		const topic = await registry.getOrCreate({
+			chatId: 1,
+			messageThreadId: 99,
+		});
+		await topic.newSession();
+		const topicSession = mockState.createdSessions.at(-1)?.session;
+
+		expect(topicSession.model).toMatchObject({
+			provider: "anthropic",
+			id: "claude-sonnet-4-5",
+		});
+		for (const { runtime } of mockState.createdRuntimes) {
+			expect(
+				runtime.services.settingsManager.setDefaultModelAndProvider,
+			).not.toHaveBeenCalled();
+		}
+	});
+
+	it("retains the model in another workspace and falls back if it is removed", async () => {
+		const service = await PiSessionService.create(createConfig());
+		await service.setModel("openai", "gpt-4o");
+		expect((await service.newSession("/workspace/next")).info.model).toBe("openai/gpt-4o");
+		const removed = mockState.models.pop()!;
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			expect((await service.newSession()).info.model).toBe("anthropic/claude-sonnet-4-5");
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("no longer available"));
+		} finally {
+			mockState.models.push(removed);
+			warn.mockRestore();
+		}
 	});
 });

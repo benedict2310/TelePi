@@ -2075,6 +2075,7 @@ describe("createBot", () => {
 		const { bot, api, pi } = setupBot();
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/model provider:OPENAI GPT-4" } }));
 		expect(getReplyMarkupTexts(api)).toEqual(["openai/gpt-4o · GPT-4o"]);
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain("Providers: openai (1)");
 		expect(pi.service.listModels).toHaveBeenCalledWith(true);
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/model Claude Sonnet" } }));
 		expect(getReplyMarkupTexts(api, 1)).toEqual(["✅ anthropic/claude-sonnet-4-5 · Claude Sonnet"]);
@@ -2164,6 +2165,7 @@ describe("createBot", () => {
 		expect(api.sendMessage.mock.calls[0]?.[1]).toContain(
 			"Showing the current Pi model scope.",
 		);
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain("Providers: github-copilot (1) • openai (1)");
 		expect(getReplyMarkupData(api)).toEqual([`${prefix}_0`, `${prefix}_show_all`]);
 		expect(getReplyMarkupTexts(api)).toEqual([
 			"✅ github-copilot/codex · Codex : high",

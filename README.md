@@ -210,6 +210,8 @@ node dist/cli.js start
 | `/branch <id>` | Navigate to a specific entry ID (with confirmation) |
 | `/label [args]` | Add or clear labels on entries for easy reference |
 
+The picker shows available model counts by provider. A search shows counts for matching models. After you select a model, `/new` reuses that choice in the same chat or topic, including when changing workspaces. This preference lives in memory until handback or restart. It leaves Pi CLI defaults and other chats unchanged.
+
 Opening a new model picker expires the previous one in the same chat or topic. A refresh leaves the current model selected. TelePi reports provider failures and shows available models. With `PI_OFFLINE=1`, refresh uses local data only.
 
 TelePi uses Pi’s model resolver for `PI_MODEL` and `enabledModels`. Use a provider prefix when an ID is ambiguous. For example, `PI_MODEL=openai/gpt-6.3-astra:high` selects Astra with high reasoning effort. Register custom models in Pi’s `models.json` first. TelePi reads credential changes from Pi’s `auth.json` without a restart and waits for pending credential writes during shutdown.

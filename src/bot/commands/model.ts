@@ -97,12 +97,11 @@ export function createModelCommandHandlers(deps: {
     });
 
     let extraButtons: KeyboardItem[] = [];
-    if (!showAll) {
-      const allModels = await piSession.listModels(true);
-      if (allModels.length > models.length) {
-        extraButtons = [{ label: "Show all models", callbackData: `${prefix}_show_all` }];
-      }
+    const allModels = showAll ? models : await piSession.listModels(true);
+    if (allModels.length > models.length) {
+      extraButtons = [{ label: "Show all models", callbackData: `${prefix}_show_all` }];
     }
+    const summary = summarizeProviders(allModels);
     pendingModelPicks.set(contextKey, {
       prefix, sessionId: info.sessionId, currentModel: info.model,
       models, buttons: modelButtons, extras: extraButtons,
@@ -110,10 +109,10 @@ export function createModelCommandHandlers(deps: {
 
     const currentModelText = info.model ? `Current: ${info.model}` : "No model selected";
     const scopeHint = extraButtons.length > 0 ? "Showing the current Pi model scope." : undefined;
-    const html = ["<b>Select a model</b>", escapeHTML(currentModelText), scopeHint ? `<i>${escapeHTML(scopeHint)}</i>` : undefined]
+    const html = ["<b>Select a model</b>", escapeHTML(currentModelText), escapeHTML(summary), scopeHint ? `<i>${escapeHTML(scopeHint)}</i>` : undefined]
       .filter((line): line is string => line !== undefined)
       .join("\n");
-    const fallbackText = ["Select a model", currentModelText, scopeHint]
+    const fallbackText = ["Select a model", currentModelText, summary, scopeHint]
       .filter((line): line is string => line !== undefined)
       .join("\n");
     const replyMarkup = buildKeyboard(modelButtons, 0, prefix, extraButtons);
@@ -181,4 +180,15 @@ export function createModelCommandHandlers(deps: {
     renderModelPicker,
     handleModelCommand,
   };
+}
+
+function summarizeProviders(models: PiSessionModelOption[]): string {
+  const counts = new Map<string, number>();
+  for (const model of models) {
+    counts.set(model.provider, (counts.get(model.provider) ?? 0) + 1);
+  }
+  const parts = [...counts.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([provider, count]) => `${provider} (${count})`);
+  return `Providers: ${parts.join(" • ")}`.slice(0, 1800);
 }
