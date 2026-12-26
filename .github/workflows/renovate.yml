@@ -1,0 +1,51 @@
+name: Renovate
+
+# Renovate looks up this repository's dependencies once a week and opens or
+# updates its pull requests and Dependency Dashboard issue by the rules in
+# .github/renovate.json5. It runs as the Renovate App, whose token, unlike
+# GITHUB_TOKEN, starts CI on them and reaches this repository alone. The App
+# must be installed here, with its client ID in the RENOVATE_CLIENT_ID variable
+# and its key in the RENOVATE_PRIVATE_KEY secret. Nothing merges here.
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      log-level:
+        description: Renovate's log level
+        type: choice
+        options: [info, debug]
+        default: info
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RENOVATE_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_PRIVATE_KEY }}
+      # Runs the newest Renovate 45, the action's default. A pinned release
+      # would need an update nearly every week.
+      - uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
+        with:
+          token: ${{ steps.app.outputs.token }}
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_ONBOARDING: 'false'
+          RENOVATE_REQUIRE_CONFIG: required
+          RENOVATE_PLATFORM_COMMIT: enabled
+          # Docker Hub refuses later pages of a tag list, and Renovate would
+          # then lose the dates minimumReleaseAge needs.
+          RENOVATE_DOCKER_MAX_PAGES: '10'
+          LOG_LEVEL: ${{ inputs.log-level || 'info' }}

@@ -1,0 +1,42 @@
+// Rules for .github/workflows/renovate.yml. One pull request groups the updates
+// that should not break and another the fixes for known vulnerabilities; a
+// breaking update before 1.0, and a fix that needs a major update, come apart.
+// Other major updates wait for approval on the Dependency Dashboard issue.
+// Nothing merges automatically.
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:recommended'],
+  labels: ['dependencies'],
+  prConcurrentLimit: 3,
+  prHourlyLimit: 0,
+  // A release waits three days before Renovate proposes it; a fix for a known
+  // vulnerability (OSV) does not wait.
+  minimumReleaseAge: '3 days',
+  osvVulnerabilityAlerts: true,
+  vulnerabilityAlerts: {
+    groupName: 'security updates',
+    minimumReleaseAge: null,
+    labels: ['dependencies', 'security'],
+  },
+  packageRules: [
+    {
+      matchUpdateTypes: ['minor', 'patch', 'digest'],
+      groupName: 'non-major updates',
+    },
+    {
+      matchUpdateTypes: ['major'],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: 'The runners (runs-on) stay where they are.',
+      matchDatasources: ['github-runners'],
+      enabled: false,
+    },
+    {
+      description: 'Only a major version of the action that runs Renovate is worth a pull request; it releases too often.',
+      matchPackageNames: ['renovatebot/github-action'],
+      matchUpdateTypes: ['minor', 'patch', 'digest'],
+      enabled: false,
+    },
+  ],
+}
